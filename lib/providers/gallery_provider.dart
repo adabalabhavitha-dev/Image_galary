@@ -1,141 +1,181 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:intl/intl.dart';
-import 'package:path/path.dart' as p;
 import 'package:photo_manager/photo_manager.dart';
-import 'package:share_plus/share_plus.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../models/album_item.dart';
 import '../models/photo_item.dart';
+import '../services/media_service.dart';
+import '../services/permission_service.dart';
+import '../services/preferences_service.dart';
 import '../utils/constants.dart';
 
 /// Main state management provider for the Image Gallery application.
 ///
-/// Integrates with Android MediaStore via photo_manager to load device albums,
-/// paginate photos, handle change callbacks for auto-refresh, group photos by date,
-/// perform real deletion via PhotoManager.editor.deleteWithIds, and manage favorites.
+/// Coordinates [PermissionService], [PreferencesService], and [MediaService]
+/// to manage permissions, persisted user settings, device albums, paginated photos,
+/// favorites across the full library, multi-selection, and real media deletion.
 class GalleryProvider extends ChangeNotifier {
-  final ImagePicker _picker = ImagePicker();
+  final PreferencesService _preferencesService;
+  final PermissionService _permissionService;
+  final MediaService _mediaService;
 
-  PermissionState _permissionState = PermissionState.notDetermined;
+  /// Creates a [GalleryProvider], accepting optional service instances for testing.
+  GalleryProvider({
+    PermissionService? permissionService,
+    PreferencesService? preferencesService,
+    MediaService? mediaService,
+  }) : this._internal(
+          preferencesService: preferencesService ?? PreferencesService(),
+          mediaService: mediaService ?? MediaService(),
+          permissionService: permissionService,
+        );
+
+  GalleryProvider._internal({
+    required this._preferencesService,
+    required this._mediaService,
+    PermissionService? permissionService,
+  }) : _permissionService = permissionService ??
+            PermissionService(preferencesService: _preferencesService);
+
+  PermissionStatusResult _permissionResult = const PermissionStatusResult(
+    permissionState: PermissionState.notDetermined,
+    isPermanentlyDenied: false,
+  );
+
   List<AlbumItem> _albums = [];
   AlbumItem? _currentAlbum;
 
   List<PhotoItem> _photos = [];
   final Set<String> _favoriteIds = {};
+  final Map<String, PhotoItem> _resolvedFavorites = {};
   final Set<String> _selectedIds = {};
 
   bool _isMultiSelectMode = false;
   bool _isGridView = true;
+  int _columnCount = AppConstants.defaultColumns;
   SortOption _currentSort = SortOption.dateDesc;
   String _searchQuery = '';
   ThemeMode _themeMode = ThemeMode.system;
 
   bool _isLoading = false;
+  bool _isLoadingAlbums = false;
   bool _isLoadingMore = false;
   bool _hasMorePhotos = true;
   int _currentPage = 0;
   static const int _pageSize = 60;
 
+  String? _photosError;
+  String? _albumsError;
+
   bool _isChangeCallbackRegistered = false;
 
-  // Getters
-  PermissionState get permissionState => _permissionState;
+  // Permission Getters
+  PermissionState get permissionState => _permissionResult.permissionState;
 
   /// Exposes whether the app holds permission to read device media.
-  bool get hasPermission =>
-      _permissionState == PermissionState.authorized ||
-      _permissionState == PermissionState.limited;
+  bool get hasPermission => _permissionResult.hasPermission;
 
+  /// True when permission was permanently denied and must be enabled in Settings.
+  bool get isPermanentlyDenied => _permissionResult.isPermanentlyDenied;
+
+  // Data & State Getters
   List<AlbumItem> get albums => _albums;
   AlbumItem? get currentAlbum => _currentAlbum;
-
   List<PhotoItem> get photos => _photos;
   Set<String> get selectedIds => _selectedIds;
   Set<String> get favoriteIds => _favoriteIds;
   bool get isMultiSelectMode => _isMultiSelectMode;
   bool get isGridView => _isGridView;
+  int get columnCount => _columnCount;
   SortOption get currentSort => _currentSort;
   String get searchQuery => _searchQuery;
   ThemeMode get themeMode => _themeMode;
   bool get isLoading => _isLoading;
-  bool get isLoadingAlbums => _isLoading;
+  bool get isLoadingAlbums => _isLoadingAlbums || _isLoading;
   bool get isLoadingMore => _isLoadingMore;
   bool get hasMorePhotos => _hasMorePhotos;
+  String? get photosError => _photosError;
+  String? get albumsError => _albumsError;
+
   int get totalCount => _photos.length;
-  int get favoriteCount => _photos.where((p) => p.isFavorite).length;
+  int get favoriteCount => _resolvedFavorites.length;
   int get selectedCount => _selectedIds.length;
 
-  /// Returns photos marked as favorite
+  /// Returns all resolved favorite photos across the entire device library,
+  /// filtered and sorted according to active query and sort settings.
   List<PhotoItem> get favoritePhotos {
-    return _filterAndSortPhotos(_photos.where((p) => p.isFavorite).toList());
+    final byId = <String, PhotoItem>{};
+    for (final entry in _resolvedFavorites.entries) {
+      byId[entry.key] = entry.value.copyWith(isFavorite: true);
+    }
+    // Prefer in-memory photo instances if present so cached metadata is reused.
+    for (final photo in _photos) {
+      if (_favoriteIds.contains(photo.id)) {
+        byId[photo.id] = photo.copyWith(isFavorite: true);
+      }
+    }
+    return _filterAndSortPhotos(byId.values.toList());
   }
 
-  /// Returns photos filtered by search query and sorted according to currentSort
+  /// Returns photos filtered by search query and sorted according to [currentSort].
   List<PhotoItem> get filteredPhotos {
     return _filterAndSortPhotos(_photos);
   }
 
-  /// Returns the list of currently selected PhotoItems in multi-select mode
+  /// Returns the list of currently selected [PhotoItem]s from loaded photos or favorites.
   List<PhotoItem> get selectedPhotos {
-    return _photos.where((p) => _selectedIds.contains(p.id)).toList();
+    final selectedMap = <String, PhotoItem>{};
+    for (final photo in _photos) {
+      if (_selectedIds.contains(photo.id)) {
+        selectedMap[photo.id] = photo;
+      }
+    }
+    for (final fav in _resolvedFavorites.values) {
+      if (_selectedIds.contains(fav.id)) {
+        selectedMap.putIfAbsent(fav.id, () => fav);
+      }
+    }
+    return selectedMap.values.toList();
   }
 
-  /// Groups currently filtered photos by date headers ('Today', 'Yesterday', or '12 Oct 2026').
+  /// Groups currently filtered photos by date headers (`Today`, `Yesterday`, or month/year).
   Map<String, List<PhotoItem>> get dateGroupedPhotos {
     final Map<String, List<PhotoItem>> groups = {};
     for (final photo in filteredPhotos) {
-      final header = _formatDateHeader(photo.createDateTime);
+      final header = photo.dateHeader;
       groups.putIfAbsent(header, () => []).add(photo);
     }
     return groups;
   }
 
-  /// Formats date header according to requirement: 'Today', 'Yesterday', or '12 Oct 2026'
-  String _formatDateHeader(DateTime dateTime) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final yesterday = today.subtract(const Duration(days: 1));
-    final photoDate = DateTime(dateTime.year, dateTime.month, dateTime.day);
-
-    if (photoDate == today) {
-      return 'Today';
-    } else if (photoDate == yesterday) {
-      return 'Yesterday';
-    } else {
-      return DateFormat('d MMM yyyy').format(dateTime);
-    }
+  /// Clears any recorded photo or album error messages.
+  void clearErrors() {
+    _photosError = null;
+    _albumsError = null;
+    notifyListeners();
   }
 
-  /// Initialize and load saved state from SharedPreferences and initialize MediaStore
+  /// Initializes persisted preferences, registers media change listeners,
+  /// and silently checks permission state on startup.
   Future<void> init() async {
     _isLoading = true;
     notifyListeners();
 
     try {
-      final prefs = await SharedPreferences.getInstance();
+      _themeMode = await _preferencesService.getThemeMode();
+      _isGridView = await _preferencesService.getIsGridView();
+      _columnCount = await _preferencesService.getColumnCount();
 
-      // Load ThemeMode preference
-      final themeIndex = prefs.getInt(AppConstants.prefsThemeModeKey);
-      if (themeIndex != null && themeIndex >= 0 && themeIndex < ThemeMode.values.length) {
-        _themeMode = ThemeMode.values[themeIndex];
-      }
+      final savedFavs = await _preferencesService.getFavoriteIds();
+      _favoriteIds
+        ..clear()
+        ..addAll(savedFavs);
 
-      // Load Grid / List view preference
-      _isGridView = prefs.getBool(AppConstants.prefsIsGridKey) ?? true;
-
-      // Load favorites
-      await _loadFavorites();
-
-      // Register auto-refresh change callback
       _setupChangeNotify();
 
-      // Request media permissions using photo_manager
-      _permissionState = await PhotoManager.requestPermissionExtend();
+      _permissionResult = await _permissionService.checkStartupPermission();
 
       if (hasPermission) {
+        await _resolveFavorites();
         await refreshGallery();
       }
     } catch (e) {
@@ -146,115 +186,153 @@ class GalleryProvider extends ChangeNotifier {
     }
   }
 
-  /// Request permissions using PhotoManager.requestPermissionExtend()
+  /// Explicitly requests media permission from the user (triggered by UI button).
   Future<PermissionState> requestPermission() async {
-    _permissionState = await PhotoManager.requestPermissionExtend();
+    _permissionResult = await _permissionService.requestPermission();
     notifyListeners();
+
     if (hasPermission) {
+      await _resolveFavorites();
       await refreshGallery();
     }
-    return _permissionState;
+    return _permissionResult.permissionState;
   }
 
-  /// Sets up change notification callback to automatically refresh when photos change
+  /// Silently re-checks permission on app resume without prompting the user.
+  ///
+  /// Refreshes the gallery automatically if permission was just granted in Settings.
+  Future<void> checkPermissionOnResume() async {
+    final wasGranted = hasPermission;
+    _permissionResult = await _permissionService.checkStartupPermission();
+
+    if (hasPermission && !wasGranted) {
+      await _resolveFavorites();
+      await refreshGallery();
+    } else if (!hasPermission && wasGranted) {
+      _photos = [];
+      _albums = [];
+      _currentAlbum = null;
+      clearSelection();
+      notifyListeners();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  /// Opens the OS app settings screen so the user can manage permissions.
+  Future<bool> openSettings() => _permissionService.openSettings();
+
+  /// Registers auto-refresh listener when the device media library changes.
   void _setupChangeNotify() {
     if (_isChangeCallbackRegistered) return;
     _isChangeCallbackRegistered = true;
-
-    PhotoManager.addChangeCallback(_onGalleryChanged);
-    PhotoManager.startChangeNotify();
+    _mediaService.addChangeCallback(_onGalleryChanged);
   }
 
-  /// Callback executed when device photo library changes (e.g. new photo taken)
   void _onGalleryChanged(MethodCall call) {
     debugPrint('Device MediaStore change detected: ${call.method}');
-    refreshGallery();
+    if (hasPermission) {
+      refreshGallery();
+    }
   }
 
-  /// Reloads the latest albums and photos from device MediaStore
+  /// Reloads albums, first page of photos, and favorite assets from the device library.
   Future<void> refreshGallery() async {
     _isLoading = true;
+    _photosError = null;
+    _albumsError = null;
     notifyListeners();
 
     try {
+      await _resolveFavorites();
       await loadAlbums();
       await _loadFirstPagePhotos();
     } catch (e) {
       debugPrint('Error refreshing gallery: $e');
+      _photosError ??= 'Failed to refresh gallery: $e';
     } finally {
       _isLoading = false;
       notifyListeners();
     }
   }
 
-  /// Loads device albums using PhotoManager.getAssetPathList(type: RequestType.image)
+  /// Loads device albums via [MediaService] and updates [currentAlbum].
   Future<void> loadAlbums() async {
+    _isLoadingAlbums = true;
+    _albumsError = null;
+    notifyListeners();
+
     try {
-      final pathList = await PhotoManager.getAssetPathList(
-        type: RequestType.image,
-        hasAll: true,
-      );
-
-      final List<AlbumItem> loadedAlbums = [];
-      for (final path in pathList) {
-        final count = await path.assetCountAsync;
-        AssetEntity? cover;
-        if (count > 0) {
-          final firstAssets = await path.getAssetListPaged(page: 0, size: 1);
-          if (firstAssets.isNotEmpty) {
-            cover = firstAssets.first;
-          }
-        }
-        loadedAlbums.add(
-          AlbumItem(
-            pathEntity: path,
-            name: path.name,
-            count: count,
-            coverAsset: cover,
-          ),
-        );
-      }
-
+      final loadedAlbums = await _mediaService.loadAlbums();
       _albums = loadedAlbums;
+
       if (_albums.isNotEmpty) {
-        if (_currentAlbum == null || !_albums.any((a) => a.id == _currentAlbum!.id)) {
+        if (_currentAlbum == null ||
+            !_albums.any((a) => a.id == _currentAlbum!.id)) {
           _currentAlbum = _albums.first;
         } else {
-          _currentAlbum = _albums.firstWhere((a) => a.id == _currentAlbum!.id);
+          _currentAlbum =
+              _albums.firstWhere((a) => a.id == _currentAlbum!.id);
         }
       } else {
         _currentAlbum = null;
       }
     } catch (e) {
       debugPrint('Error loading albums: $e');
+      _albumsError = 'Unable to load albums. Please try again.';
+    } finally {
+      _isLoadingAlbums = false;
+      notifyListeners();
     }
   }
 
-  /// Select a specific album to display
+  /// Selects a specific album to display on the main gallery view.
   Future<void> selectAlbum(AlbumItem album) async {
     if (_currentAlbum?.id == album.id) return;
     _currentAlbum = album;
     _photos.clear();
     _currentPage = 0;
     _hasMorePhotos = true;
+    _photosError = null;
     notifyListeners();
     await _loadFirstPagePhotos();
   }
 
-  /// Loads the first page of photos for the currently selected album (page 0, size 60)
+  /// Loads a page of [PhotoItem]s for a given [AssetPathEntity] (used by album view).
+  Future<List<PhotoItem>> loadAlbumPhotosPage(
+    AssetPathEntity album, {
+    required int page,
+    int size = _pageSize,
+  }) async {
+    final assets = await _mediaService.loadPhotosPage(
+      album,
+      page: page,
+      size: size,
+    );
+    return assets
+        .map((asset) => PhotoItem(
+              asset: asset,
+              isFavorite: _favoriteIds.contains(asset.id),
+            ))
+        .toList();
+  }
+
   Future<void> _loadFirstPagePhotos() async {
     if (_currentAlbum == null) {
       _photos = [];
       _hasMorePhotos = false;
+      _photosError = null;
       notifyListeners();
       return;
     }
 
     _currentPage = 0;
     _hasMorePhotos = true;
+    _photosError = null;
 
     try {
-      final assets = await _currentAlbum!.pathEntity.getAssetListPaged(
+      final assets = await _mediaService.loadPhotosPage(
+        _currentAlbum!.pathEntity,
         page: 0,
         size: _pageSize,
       );
@@ -270,12 +348,13 @@ class GalleryProvider extends ChangeNotifier {
       _currentPage = 1;
     } catch (e) {
       debugPrint('Error loading first page of photos: $e');
+      _photosError = 'Unable to load photos. Please try again.';
     } finally {
       notifyListeners();
     }
   }
 
-  /// Loads the next page of photos with pagination (album.getAssetListPaged(page: p, size: 60))
+  /// Loads the next page of photos for the current album.
   Future<void> loadMorePhotos() async {
     if (_isLoadingMore || !_hasMorePhotos || _currentAlbum == null) return;
 
@@ -283,7 +362,8 @@ class GalleryProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final assets = await _currentAlbum!.pathEntity.getAssetListPaged(
+      final assets = await _mediaService.loadPhotosPage(
+        _currentAlbum!.pathEntity,
         page: _currentPage,
         size: _pageSize,
       );
@@ -304,80 +384,106 @@ class GalleryProvider extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('Error loading more photos: $e');
+      _photosError = 'Unable to load more photos.';
     } finally {
       _isLoadingMore = false;
       notifyListeners();
     }
   }
 
-  /// Alias for loadMorePhotos
+  /// Alias for [loadMorePhotos].
   Future<void> loadNextPage() => loadMorePhotos();
 
-  /// Internal helper to load persisted favorite asset IDs
-  Future<void> _loadFavorites() async {
+  /// Resolves all saved favorite IDs across the whole device library so
+  /// [favoritePhotos] works regardless of which photos are currently paged.
+  Future<void> _resolveFavorites() async {
+    if (_favoriteIds.isEmpty) {
+      _resolvedFavorites.clear();
+      return;
+    }
+
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final list = prefs.getStringList(AppConstants.prefsFavoritesKey) ?? [];
-      _favoriteIds.clear();
-      _favoriteIds.addAll(list);
+      final assets = await _mediaService.loadAssetsByIds(_favoriteIds.toList());
+      final existingIds = <String>{};
+      final nextMap = <String, PhotoItem>{};
+
+      for (final asset in assets) {
+        existingIds.add(asset.id);
+        final cached = _resolvedFavorites[asset.id]?.cachedFileSize;
+        nextMap[asset.id] = PhotoItem(
+          asset: asset,
+          isFavorite: true,
+          cachedFileSize: cached,
+        );
+      }
+
+      _resolvedFavorites
+        ..clear()
+        ..addAll(nextMap);
+
+      // Prune IDs whose assets were permanently deleted outside the app.
+      if (existingIds.length != _favoriteIds.length) {
+        _favoriteIds
+          ..clear()
+          ..addAll(existingIds);
+        await _preferencesService.setFavoriteIds(_favoriteIds);
+      }
     } catch (e) {
-      debugPrint('Error loading favorites: $e');
+      debugPrint('Error resolving favorite assets: $e');
     }
   }
 
-  /// Internal helper to persist favorite asset IDs
-  Future<void> _saveFavorites() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(AppConstants.prefsFavoritesKey, _favoriteIds.toList());
-    } catch (e) {
-      debugPrint('Error saving favorites: $e');
-    }
-  }
-
-  /// Toggle favorite status of a photo and persist
-  Future<void> toggleFavorite(String id) async {
+  /// Toggles favorite status of a photo by [id] and persists the change.
+  Future<void> toggleFavorite(String id, {AssetEntity? asset}) async {
+    final bool nowFavorite;
     if (_favoriteIds.contains(id)) {
       _favoriteIds.remove(id);
+      nowFavorite = false;
     } else {
       _favoriteIds.add(id);
+      nowFavorite = true;
     }
-    await _saveFavorites();
+    await _preferencesService.setFavoriteIds(_favoriteIds);
 
+    AssetEntity? targetAsset = asset;
     final index = _photos.indexWhere((p) => p.id == id);
     if (index != -1) {
-      _photos[index] = _photos[index].copyWith(
-        isFavorite: _favoriteIds.contains(id),
-      );
+      targetAsset ??= _photos[index].asset;
+      _photos[index] = _photos[index].copyWith(isFavorite: nowFavorite);
     }
-    notifyListeners();
 
-    // Attempt system platform favorite synchronization if supported
-    try {
-      final photo = _photos.cast<PhotoItem?>().firstWhere((p) => p?.id == id, orElse: () => null);
-      if (photo != null) {
-        if (Platform.isAndroid) {
-          await PhotoManager.editor.android.favoriteAsset(
-            entity: photo.asset,
-            favorite: _favoriteIds.contains(id),
-          );
-        } else if (Platform.isIOS || Platform.isMacOS) {
-          await PhotoManager.editor.darwin.favoriteAsset(
-            entity: photo.asset,
-            favorite: _favoriteIds.contains(id),
-          );
+    if (nowFavorite) {
+      if (targetAsset == null) {
+        final loaded = await _mediaService.loadAssetsByIds([id]);
+        if (loaded.isNotEmpty) {
+          targetAsset = loaded.first;
         }
       }
-    } catch (_) {
-      // Ignored if device platform does not allow direct favoriting without dialog
+      if (targetAsset != null) {
+        _resolvedFavorites[id] = PhotoItem(
+          asset: targetAsset,
+          isFavorite: true,
+          cachedFileSize: index != -1 ? _photos[index].cachedFileSize : null,
+        );
+      }
+    } else {
+      targetAsset ??= _resolvedFavorites[id]?.asset;
+      _resolvedFavorites.remove(id);
+    }
+
+    notifyListeners();
+
+    if (targetAsset != null) {
+      await _mediaService.toggleSystemFavorite(targetAsset, nowFavorite);
     }
   }
 
-  /// Toggle favorite on all selected photos
+  /// Toggles favorite status for all currently selected photos.
   Future<void> toggleFavoriteSelected() async {
     if (_selectedIds.isEmpty) return;
 
-    final anyNotFavorite = _photos.any((p) => _selectedIds.contains(p.id) && !p.isFavorite);
+    final anyNotFavorite =
+        _selectedIds.any((id) => !_favoriteIds.contains(id));
 
     for (final id in _selectedIds) {
       if (anyNotFavorite) {
@@ -386,7 +492,7 @@ class GalleryProvider extends ChangeNotifier {
         _favoriteIds.remove(id);
       }
     }
-    await _saveFavorites();
+    await _preferencesService.setFavoriteIds(_favoriteIds);
 
     for (var i = 0; i < _photos.length; i++) {
       if (_selectedIds.contains(_photos[i].id)) {
@@ -394,20 +500,47 @@ class GalleryProvider extends ChangeNotifier {
       }
     }
 
+    if (anyNotFavorite) {
+      final missingIds = <String>[];
+      for (final id in _selectedIds) {
+        final idx = _photos.indexWhere((p) => p.id == id);
+        if (idx != -1) {
+          _resolvedFavorites[id] = _photos[idx].copyWith(isFavorite: true);
+        } else if (!_resolvedFavorites.containsKey(id)) {
+          missingIds.add(id);
+        }
+      }
+      if (missingIds.isNotEmpty) {
+        final resolved = await _mediaService.loadAssetsByIds(missingIds);
+        for (final asset in resolved) {
+          _resolvedFavorites[asset.id] =
+              PhotoItem(asset: asset, isFavorite: true);
+        }
+      }
+    } else {
+      for (final id in _selectedIds) {
+        _resolvedFavorites.remove(id);
+      }
+    }
+
     clearSelection();
-    notifyListeners();
   }
 
-  /// Real deletion of a photo using PhotoManager.editor.deleteWithIds
+  /// Permanently deletes a single photo and refreshes album counts.
   Future<bool> deletePhoto(String id) async {
     try {
-      final List<String> deletedIds = await PhotoManager.editor.deleteWithIds([id]);
+      final deletedIds = await _mediaService.deletePhotosByIds([id]);
       if (deletedIds.contains(id)) {
         _photos.removeWhere((p) => p.id == id);
         _selectedIds.remove(id);
         _favoriteIds.remove(id);
-        await _saveFavorites();
+        _resolvedFavorites.remove(id);
+        await _preferencesService.setFavoriteIds(_favoriteIds);
+        if (_selectedIds.isEmpty) {
+          _isMultiSelectMode = false;
+        }
         notifyListeners();
+        await loadAlbums();
         return true;
       }
       return false;
@@ -417,23 +550,29 @@ class GalleryProvider extends ChangeNotifier {
     }
   }
 
-  /// Real deletion of all selected photos using PhotoManager.editor.deleteWithIds
+  /// Permanently deletes all currently selected photos and refreshes album counts.
   Future<int> deleteSelected() async {
     if (_selectedIds.isEmpty) return 0;
     try {
       final idsToDelete = _selectedIds.toList();
-      final List<String> deletedIds = await PhotoManager.editor.deleteWithIds(idsToDelete);
+      final deletedIds = await _mediaService.deletePhotosByIds(idsToDelete);
       final deletedSet = deletedIds.toSet();
 
       _photos.removeWhere((p) => deletedSet.contains(p.id));
       _selectedIds.removeAll(deletedSet);
       _favoriteIds.removeAll(deletedSet);
-      await _saveFavorites();
+      for (final id in deletedSet) {
+        _resolvedFavorites.remove(id);
+      }
+      await _preferencesService.setFavoriteIds(_favoriteIds);
 
       if (_selectedIds.isEmpty) {
         _isMultiSelectMode = false;
       }
       notifyListeners();
+      if (deletedIds.isNotEmpty) {
+        await loadAlbums();
+      }
       return deletedIds.length;
     } catch (e) {
       debugPrint('Error deleting selected photos: $e');
@@ -441,23 +580,16 @@ class GalleryProvider extends ChangeNotifier {
     }
   }
 
-  /// Placeholder for undo deletion callback in UI (system deletions cannot be silently un-deleted)
-  Future<void> undoDelete() async {
-    notifyListeners();
-  }
-
-  /// Filters and sorts a photo list based on current active query & sort option
+  /// Filters and sorts a photo list based on [_searchQuery] and [_currentSort].
   List<PhotoItem> _filterAndSortPhotos(List<PhotoItem> source) {
     var result = List<PhotoItem>.from(source);
 
-    // Apply search filter if query is present
     if (_searchQuery.isNotEmpty) {
       result = result.where((photo) {
         return photo.name.toLowerCase().contains(_searchQuery);
       }).toList();
     }
 
-    // Apply sorting
     switch (_currentSort) {
       case SortOption.dateDesc:
         result.sort((a, b) => b.createDateTime.compareTo(a.createDateTime));
@@ -466,34 +598,26 @@ class GalleryProvider extends ChangeNotifier {
         result.sort((a, b) => a.createDateTime.compareTo(b.createDateTime));
         break;
       case SortOption.nameAsc:
-        result.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+        result
+            .sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
         break;
       case SortOption.nameDesc:
-        result.sort((a, b) => b.name.toLowerCase().compareTo(a.name.toLowerCase()));
+        result
+            .sort((a, b) => b.name.toLowerCase().compareTo(a.name.toLowerCase()));
         break;
       case SortOption.sizeDesc:
-        result.sort((a, b) => (b.width * b.height).compareTo(a.width * a.height));
+        result.sort((a, b) => b.sortableSize.compareTo(a.sortableSize));
         break;
     }
 
     return result;
   }
 
-  /// Capture a new photo using device camera and save to MediaStore
+  /// Captures a new photo via camera, saves it to MediaStore, and refreshes gallery.
   Future<bool> capturePhotoFromCamera() async {
     try {
-      final XFile? photo = await _picker.pickImage(
-        source: ImageSource.camera,
-        imageQuality: 95,
-      );
-      if (photo == null) return false;
-
-      // Save into device MediaStore
-      await PhotoManager.editor.saveImageWithPath(
-        photo.path,
-        title: p.basenameWithoutExtension(photo.name),
-      );
-
+      final savedAsset = await _mediaService.capturePhotoFromCamera();
+      if (savedAsset == null) return false;
       await refreshGallery();
       return true;
     } catch (e) {
@@ -502,48 +626,27 @@ class GalleryProvider extends ChangeNotifier {
     }
   }
 
-  /// Share a photo using share_plus
+  /// Shares a single [PhotoItem] via the native share sheet.
   Future<void> sharePhoto(PhotoItem photo) async {
     try {
-      final file = await photo.file;
-      if (file != null && await file.exists()) {
-        await SharePlus.instance.share(
-          ShareParams(
-            files: [XFile(file.path)],
-            text: photo.name,
-          ),
-        );
-      }
+      await _mediaService.sharePhotos([photo], text: photo.name);
     } catch (e) {
       debugPrint('Error sharing photo: $e');
     }
   }
 
-  /// Share all currently selected photos
-  Future<void> shareSelected() async {
-    final selected = selectedPhotos;
-    if (selected.isEmpty) return;
-
+  /// Shares all currently selected photos (or a provided list of [PhotoItem]s).
+  Future<void> shareSelected({List<PhotoItem>? photos}) async {
+    final toShare = photos ?? selectedPhotos;
+    if (toShare.isEmpty) return;
     try {
-      final files = <XFile>[];
-      for (final photo in selected) {
-        final file = await photo.file;
-        if (file != null && await file.exists()) {
-          files.add(XFile(file.path));
-        }
-      }
-
-      if (files.isNotEmpty) {
-        await SharePlus.instance.share(
-          ShareParams(files: files),
-        );
-      }
+      await _mediaService.sharePhotos(toShare);
     } catch (e) {
       debugPrint('Error sharing selected photos: $e');
     }
   }
 
-  /// Multi-select: toggle selection of a photo
+  /// Toggles multi-select membership for [id].
   void toggleSelect(String id) {
     if (_selectedIds.contains(id)) {
       _selectedIds.remove(id);
@@ -557,70 +660,77 @@ class GalleryProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Enter multi-select mode with an initial photo
+  /// Enters multi-select mode with [initialId] selected.
   void enterMultiSelect(String initialId) {
     _isMultiSelectMode = true;
     _selectedIds.add(initialId);
     notifyListeners();
   }
 
-  /// Select all currently filtered photos
-  void selectAll() {
+  /// Selects all provided [photos], or all currently [filteredPhotos] if omitted.
+  void selectAll({List<PhotoItem>? photos}) {
+    final targets = photos ?? filteredPhotos;
     _isMultiSelectMode = true;
     _selectedIds.clear();
-    for (final photo in filteredPhotos) {
+    for (final photo in targets) {
       _selectedIds.add(photo.id);
     }
     notifyListeners();
   }
 
-  /// Clear all selections and exit multi-select mode
+  /// Clears all selections and exits multi-select mode.
   void clearSelection() {
     _selectedIds.clear();
     _isMultiSelectMode = false;
     notifyListeners();
   }
 
-  /// Toggle grid or list view
+  /// Toggles grid vs. list view and persists the choice.
   Future<void> toggleViewMode() async {
     _isGridView = !_isGridView;
     notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(AppConstants.prefsIsGridKey, _isGridView);
+    await _preferencesService.setIsGridView(_isGridView);
   }
 
-  /// Change sorting option
+  /// Updates the grid column count (clamped to 2..5) and persists it.
+  Future<void> setColumnCount(int count) async {
+    final clamped =
+        count.clamp(AppConstants.minColumns, AppConstants.maxColumns);
+    if (_columnCount == clamped) return;
+    _columnCount = clamped;
+    notifyListeners();
+    await _preferencesService.setColumnCount(clamped);
+  }
+
+  /// Updates active sorting option.
   void setSortOption(SortOption sort) {
     _currentSort = sort;
     notifyListeners();
   }
 
-  /// Update search query
+  /// Updates search filter query.
   void setSearchQuery(String query) {
     _searchQuery = query.trim().toLowerCase();
     notifyListeners();
   }
 
-  /// Change theme mode and persist choice
+  /// Updates theme mode and persists the choice.
   Future<void> setThemeMode(ThemeMode mode) async {
     _themeMode = mode;
     notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(AppConstants.prefsThemeModeKey, mode.index);
+    await _preferencesService.setThemeMode(mode);
   }
 
-  /// Clear in-memory photos
+  /// Clears in-memory photo list and selection.
   Future<void> clearAllPhotos() async {
     _photos.clear();
     clearSelection();
-    notifyListeners();
   }
 
   @override
   void dispose() {
     if (_isChangeCallbackRegistered) {
-      PhotoManager.removeChangeCallback(_onGalleryChanged);
-      PhotoManager.stopChangeNotify();
+      _mediaService.removeChangeCallback(_onGalleryChanged);
       _isChangeCallbackRegistered = false;
     }
     super.dispose();

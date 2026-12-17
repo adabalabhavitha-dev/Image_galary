@@ -1,16 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/gallery_provider.dart';
-import 'albums_screen.dart';
 import 'favorites_screen.dart';
 import 'home_screen.dart';
 import 'settings_screen.dart';
 
-/// The root scaffold containing the Material 3 NavigationBar with 4 destinations:
-/// Photos (Gallery), Albums, Favorites, and Settings.
+/// Root scaffold containing the Material 3 NavigationBar with 3 destinations:
+/// Home (with Photos & Albums tabs), Favorites (with count badge), and Settings.
 ///
-/// Implements [WidgetsBindingObserver] to automatically refresh the gallery
-/// when the user resumes the application from the camera or system settings.
+/// Implements [WidgetsBindingObserver] to automatically refresh permissions and
+/// gallery media when the user returns from the camera or system settings.
 class MainNavScaffold extends StatefulWidget {
   const MainNavScaffold({super.key});
 
@@ -18,12 +17,12 @@ class MainNavScaffold extends StatefulWidget {
   State<MainNavScaffold> createState() => _MainNavScaffoldState();
 }
 
-class _MainNavScaffoldState extends State<MainNavScaffold> with WidgetsBindingObserver {
+class _MainNavScaffoldState extends State<MainNavScaffold>
+    with WidgetsBindingObserver {
   int _currentIndex = 0;
 
   final List<Widget> _screens = const [
     HomeScreen(),
-    AlbumsScreen(),
     FavoritesScreen(),
     SettingsScreen(),
   ];
@@ -44,7 +43,8 @@ class _MainNavScaffoldState extends State<MainNavScaffold> with WidgetsBindingOb
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       final provider = Provider.of<GalleryProvider>(context, listen: false);
-      provider.refreshGallery();
+      // Silently re-check permissions on resume (no prompt) and load gallery if granted.
+      provider.checkPermissionOnResume();
     }
   }
 
@@ -55,12 +55,12 @@ class _MainNavScaffoldState extends State<MainNavScaffold> with WidgetsBindingOb
     final isMultiSelect = provider.isMultiSelectMode;
 
     return Scaffold(
-      // Keep screens alive when switching tabs using IndexedStack
+      // Keep screens alive when switching tabs using IndexedStack.
       body: IndexedStack(
         index: _currentIndex,
         children: _screens,
       ),
-      // Hide navigation bar during multi-selection to focus on selection actions
+      // Hide navigation bar during multi-selection to focus on selection actions.
       bottomNavigationBar: isMultiSelect
           ? null
           : NavigationBar(
@@ -72,14 +72,9 @@ class _MainNavScaffoldState extends State<MainNavScaffold> with WidgetsBindingOb
               },
               destinations: [
                 const NavigationDestination(
-                  icon: Icon(Icons.photo_library_outlined),
-                  selectedIcon: Icon(Icons.photo_library_rounded),
-                  label: 'Photos',
-                ),
-                const NavigationDestination(
-                  icon: Icon(Icons.photo_album_outlined),
-                  selectedIcon: Icon(Icons.photo_album_rounded),
-                  label: 'Albums',
+                  icon: Icon(Icons.home_outlined),
+                  selectedIcon: Icon(Icons.home_rounded),
+                  label: 'Home',
                 ),
                 NavigationDestination(
                   icon: favCount > 0

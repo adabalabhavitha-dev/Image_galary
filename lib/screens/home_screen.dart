@@ -4,15 +4,20 @@ import 'package:provider/provider.dart';
 import '../models/photo_item.dart';
 import '../providers/gallery_provider.dart';
 import '../utils/constants.dart';
+import '../widgets/date_section_header.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/error_state.dart';
 import '../widgets/photo_tile.dart';
+import '../widgets/pinch_column_wrapper.dart';
+import 'albums_screen.dart';
 import 'full_screen_viewer.dart';
 import 'permission_screen.dart';
 
-/// The primary gallery home screen featuring a modern collapsing SliverAppBar,
-/// photos grouped by date section headers ("Today", "Yesterday", "12 Oct", etc.),
-/// masonry grid / list view toggle, search bar, sort options, multi-select toolbar,
-/// lazy loading scroll listener, and extended Floating Action Button.
+/// Primary gallery home screen with Material 3 tabs for **Photos** (timeline
+/// grouped by date) and **Albums** (device media folders).
+///
+/// Supports search, sorting, grid/list toggle, 2-finger pinch column scaling
+/// (2-5 columns), multi-select batch actions, quick slideshow, and camera capture.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -20,26 +25,39 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabController;
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   bool _isSearchExpanded = false;
+  String _albumSearchQuery = '';
 
   @override
   void initState() {
     super.initState();
+    _tabController = TabController(length: 2, vsync: this);
+    _tabController.addListener(_onTabChanged);
     _scrollController.addListener(_onScroll);
   }
 
   @override
   void dispose() {
+    _tabController.removeListener(_onTabChanged);
+    _tabController.dispose();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
-  /// Lazy loading listener: loads next page when scrolling within 400px of bottom
+  void _onTabChanged() {
+    if (!_tabController.indexIsChanging && mounted) {
+      setState(() {});
+    }
+  }
+
+  /// Lazy loading listener: loads next page when scrolling within 400px of bottom.
   void _onScroll() {
     if (_scrollController.hasClients) {
       final maxScroll = _scrollController.position.maxScrollExtent;
@@ -53,15 +71,14 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// Calculates responsive column count based on screen width
-  int _getColumnCount(double screenWidth) {
-    if (screenWidth >= 900) return 4;
-    if (screenWidth >= 600) return 3;
-    return 2;
-  }
-
-  /// Opens the full-screen photo viewer
-  void _openViewer(BuildContext context, List<PhotoItem> photos, int index) {
+  /// Opens the full-screen photo viewer (optionally auto-starting slideshow).
+  void _openViewer(
+    BuildContext context,
+    List<PhotoItem> photos,
+    int index, {
+    bool autoStartSlideshow = false,
+  }) {
+    if (photos.isEmpty) return;
     Navigator.of(context).push(
       PageRouteBuilder(
         opaque: false,
@@ -73,6 +90,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: FullScreenViewer(
               initialPhotos: photos,
               initialIndex: index,
+              autoStartSlideshow: autoStartSlideshow,
             ),
           );
         },
@@ -80,7 +98,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// Captures a photo using the device camera and adds it to the gallery
+  /// Captures a photo using the device camera and adds it to the gallery.
   Future<void> _clickPhoto(BuildContext context, GalleryProvider provider) async {
     try {
       final added = await provider.capturePhotoFromCamera();
@@ -106,14 +124,18 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// Confirmation dialog for deleting multi-selected photos
+  /// Confirmation dialog for deleting multi-selected photos.
   Future<void> _confirmDeleteSelected(GalleryProvider provider) async {
     final count = provider.selectedCount;
+    if (count == 0) return;
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogCtx) => AlertDialog(
         title: const Text('Delete Selected Photos?'),
-        content: Text('Are you sure you want to delete $count selected photo${count > 1 ? 's' : ''}? You can undo this action.'),
+        content: Text(
+          'Are you sure you want to permanently delete $count selected photo${count > 1 ? 's' : ''} from your device?',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogCtx, false),
@@ -129,24 +151,40 @@ class _HomeScreenState extends State<HomeScreen> {
     );
 
     if (confirmed == true && mounted) {
-      await provider.deleteSelected();
-      if (mounted) {
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.clearSnackBars();
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text('Deleted $count photo${count > 1 ? 's' : ''}'),
-            action: SnackBarAction(
-              label: 'UNDO',
-              textColor: AppConstants.primarySeedColor,
-              onPressed: () => provider.undoDelete(),
-            ),
-            duration: const Duration(seconds: 4),
-            behavior: SnackBarBehavior.floating,
+      final deletedCount = await provider.deleteSelected();
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.clearSnackBars();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            deletedCount > 0
+                ? 'Deleted $deletedCount photo${deletedCount == 1 ? '' : 's'}'
+                : 'No photos were deleted.',
           ),
-        );
-      }
+          duration: const Duration(seconds: 3),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
     }
+  }
+
+  void _handleSearchInput(String value, GalleryProvider provider) {
+    if (_tabController.index == 0) {
+      provider.setSearchQuery(value);
+    } else {
+      setState(() {
+        _albumSearchQuery = value;
+      });
+    }
+  }
+
+  void _clearSearch(GalleryProvider provider) {
+    _searchController.clear();
+    provider.setSearchQuery('');
+    setState(() {
+      _albumSearchQuery = '';
+    });
   }
 
   @override
@@ -155,165 +193,192 @@ class _HomeScreenState extends State<HomeScreen> {
     final colorScheme = theme.colorScheme;
     final provider = Provider.of<GalleryProvider>(context);
 
-    // If permission has not been granted, display friendly PermissionScreen
     if (!provider.hasPermission) {
       return const PermissionScreen();
     }
 
     final photos = provider.filteredPhotos;
     final isMultiSelect = provider.isMultiSelectMode;
-    final screenWidth = MediaQuery.of(context).size.width;
-    final columns = _getColumnCount(screenWidth);
-    final grouped = provider.dateGroupedPhotos;
+    final isPhotosTab = _tabController.index == 0;
+
+    final double bottomHeight =
+        (isMultiSelect ? 0.0 : 46.0) +
+        (_isSearchExpanded && !isMultiSelect ? 56.0 : 0.0);
 
     return Scaffold(
-      body: RefreshIndicator(
-        onRefresh: () async {
-          await provider.refreshGallery();
-        },
-        child: CustomScrollView(
-          controller: _scrollController,
-          physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-          slivers: [
-            // Modern Collapsing SliverAppBar
-            SliverAppBar(
-              pinned: true,
-              floating: true,
-              expandedHeight: isMultiSelect ? 80.0 : (_isSearchExpanded ? 130.0 : 100.0),
-              backgroundColor: theme.scaffoldBackgroundColor,
-              surfaceTintColor: Colors.transparent,
-              leading: isMultiSelect
-                  ? IconButton(
-                      icon: const Icon(Icons.close_rounded),
-                      tooltip: 'Exit selection',
-                      onPressed: provider.clearSelection,
-                    )
-                  : null,
-              title: isMultiSelect
-                  ? Text(
-                      '${provider.selectedCount} Selected',
-                      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                    )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          AppConstants.appName,
-                          style: theme.textTheme.headlineSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(
-                          '${provider.totalCount} photo${provider.totalCount == 1 ? '' : 's'}',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurface.withValues(alpha: 0.6),
-                          ),
-                        ),
-                      ],
+      appBar: AppBar(
+        backgroundColor: theme.scaffoldBackgroundColor,
+        surfaceTintColor: Colors.transparent,
+        leading: isMultiSelect
+            ? IconButton(
+                icon: const Icon(Icons.close_rounded),
+                tooltip: 'Exit selection',
+                onPressed: provider.clearSelection,
+              )
+            : null,
+        title: isMultiSelect
+            ? Text(
+                '${provider.selectedCount} Selected',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    AppConstants.appName,
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
                     ),
-              actions: isMultiSelect
-                  ? [
-                      IconButton(
-                        icon: const Icon(Icons.select_all_rounded),
-                        tooltip: 'Select All',
-                        onPressed: provider.selectAll,
+                  ),
+                  Text(
+                    isPhotosTab
+                        ? '${provider.totalCount} photo${provider.totalCount == 1 ? '' : 's'}'
+                        : '${provider.albums.length} device album${provider.albums.length == 1 ? '' : 's'}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onSurface.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ],
+              ),
+        actions: isMultiSelect
+            ? [
+                IconButton(
+                  icon: const Icon(Icons.select_all_rounded),
+                  tooltip: 'Select All',
+                  onPressed: provider.selectAll,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.favorite_outline_rounded),
+                  tooltip: 'Favorite Selected',
+                  onPressed: provider.toggleFavoriteSelected,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.share_rounded),
+                  tooltip: 'Share Selected',
+                  onPressed: provider.shareSelected,
+                ),
+                IconButton(
+                  icon: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: Colors.redAccent,
+                  ),
+                  tooltip: 'Delete Selected',
+                  onPressed: () => _confirmDeleteSelected(provider),
+                ),
+              ]
+            : [
+                IconButton(
+                  icon: Icon(
+                    _isSearchExpanded
+                        ? Icons.search_off_rounded
+                        : Icons.search_rounded,
+                  ),
+                  tooltip: _isSearchExpanded ? 'Close Search' : 'Search',
+                  onPressed: () {
+                    setState(() {
+                      _isSearchExpanded = !_isSearchExpanded;
+                      if (!_isSearchExpanded) {
+                        _clearSearch(provider);
+                      }
+                    });
+                  },
+                ),
+                if (isPhotosTab) ...[
+                  if (photos.isNotEmpty)
+                    IconButton(
+                      icon: const Icon(Icons.slideshow_rounded),
+                      tooltip: 'Start Slideshow',
+                      onPressed: () => _openViewer(
+                        context,
+                        photos,
+                        0,
+                        autoStartSlideshow: true,
                       ),
-                      IconButton(
-                        icon: const Icon(Icons.favorite_outline_rounded),
-                        tooltip: 'Favorite Selected',
-                        onPressed: provider.toggleFavoriteSelected,
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.share_rounded),
-                        tooltip: 'Share Selected',
-                        onPressed: provider.shareSelected,
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
-                        tooltip: 'Delete Selected',
-                        onPressed: () => _confirmDeleteSelected(provider),
-                      ),
-                    ]
-                  : [
-                      // Search button
-                      IconButton(
-                        icon: Icon(_isSearchExpanded ? Icons.search_off_rounded : Icons.search_rounded),
-                        tooltip: _isSearchExpanded ? 'Close Search' : 'Search Photos',
-                        onPressed: () {
-                          setState(() {
-                            _isSearchExpanded = !_isSearchExpanded;
-                            if (!_isSearchExpanded) {
-                              _searchController.clear();
-                              provider.setSearchQuery('');
-                            }
-                          });
-                        },
-                      ),
-
-                      // Grid vs List view toggle
-                      IconButton(
-                        icon: Icon(
-                          provider.isGridView ? Icons.view_list_rounded : Icons.grid_view_rounded,
-                        ),
-                        tooltip: provider.isGridView ? 'Switch to List' : 'Switch to Grid',
-                        onPressed: provider.toggleViewMode,
-                      ),
-
-                      // Sort options popup menu
-                      PopupMenuButton<SortOption>(
-                        icon: const Icon(Icons.sort_rounded),
-                        tooltip: 'Sort photos',
-                        onSelected: provider.setSortOption,
-                        itemBuilder: (context) => SortOption.values.map((sort) {
-                          final isSelected = provider.currentSort == sort;
-                          return PopupMenuItem(
-                            value: sort,
-                            child: Row(
-                              children: [
-                                Icon(
-                                  sort.icon,
-                                  size: 18,
-                                  color: isSelected ? colorScheme.primary : null,
-                                ),
-                                const SizedBox(width: 12),
-                                Text(
-                                  sort.label,
-                                  style: TextStyle(
-                                    fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                                    color: isSelected ? colorScheme.primary : null,
-                                  ),
-                                ),
-                              ],
+                    ),
+                  IconButton(
+                    icon: Icon(
+                      provider.isGridView
+                          ? Icons.view_list_rounded
+                          : Icons.grid_view_rounded,
+                    ),
+                    tooltip:
+                        provider.isGridView ? 'Switch to List' : 'Switch to Grid',
+                    onPressed: provider.toggleViewMode,
+                  ),
+                  PopupMenuButton<SortOption>(
+                    icon: const Icon(Icons.sort_rounded),
+                    tooltip: 'Sort photos',
+                    onSelected: provider.setSortOption,
+                    itemBuilder: (context) => SortOption.values.map((sort) {
+                      final isSelected = provider.currentSort == sort;
+                      return PopupMenuItem(
+                        value: sort,
+                        child: Row(
+                          children: [
+                            Icon(
+                              sort.icon,
+                              size: 18,
+                              color: isSelected ? colorScheme.primary : null,
                             ),
-                          );
-                        }).toList(),
-                      ),
-                    ],
-              // Optional expanding Search bar
-              bottom: _isSearchExpanded && !isMultiSelect
-                  ? PreferredSize(
-                      preferredSize: const Size.fromHeight(56),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                            const SizedBox(width: 12),
+                            Text(
+                              sort.label,
+                              style: TextStyle(
+                                fontWeight: isSelected
+                                    ? FontWeight.bold
+                                    : FontWeight.normal,
+                                color: isSelected ? colorScheme.primary : null,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ] else
+                  IconButton(
+                    icon: const Icon(Icons.refresh_rounded),
+                    tooltip: 'Refresh Albums',
+                    onPressed: provider.loadAlbums,
+                  ),
+              ],
+        bottom: bottomHeight > 0
+            ? PreferredSize(
+                preferredSize: Size.fromHeight(bottomHeight),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_isSearchExpanded && !isMultiSelect)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                         child: TextField(
                           controller: _searchController,
                           autofocus: true,
-                          onChanged: provider.setSearchQuery,
+                          onChanged: (val) => _handleSearchInput(val, provider),
                           decoration: InputDecoration(
-                            hintText: 'Search photos by name...',
-                            prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                            hintText: isPhotosTab
+                                ? 'Search photos by name...'
+                                : 'Search albums by name...',
+                            prefixIcon:
+                                const Icon(Icons.search_rounded, size: 20),
                             suffixIcon: _searchController.text.isNotEmpty
                                 ? IconButton(
-                                    icon: const Icon(Icons.clear_rounded, size: 18),
-                                    onPressed: () {
-                                      _searchController.clear();
-                                      provider.setSearchQuery('');
-                                    },
+                                    icon: const Icon(
+                                      Icons.clear_rounded,
+                                      size: 18,
+                                    ),
+                                    onPressed: () => _clearSearch(provider),
                                   )
                                 : null,
                             filled: true,
-                            fillColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                            fillColor: colorScheme.surfaceContainerHighest
+                                .withValues(alpha: 0.5),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 8,
+                            ),
                             border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(16),
                               borderSide: BorderSide.none,
@@ -321,15 +386,95 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                       ),
-                    )
-                  : null,
+                    if (!isMultiSelect)
+                      TabBar(
+                        controller: _tabController,
+                        dividerColor:
+                            colorScheme.outlineVariant.withValues(alpha: 0.4),
+                        tabs: const [
+                          Tab(
+                            height: 44,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.photo_library_outlined, size: 18),
+                                SizedBox(width: 8),
+                                Text('Photos'),
+                              ],
+                            ),
+                          ),
+                          Tab(
+                            height: 44,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.photo_album_outlined, size: 18),
+                                SizedBox(width: 8),
+                                Text('Albums'),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+              )
+            : null,
+      ),
+      body: TabBarView(
+        controller: _tabController,
+        physics: isMultiSelect
+            ? const NeverScrollableScrollPhysics()
+            : const BouncingScrollPhysics(),
+        children: [
+          _buildPhotosTab(context, provider, photos, isMultiSelect),
+          AlbumsGridBody(searchQuery: _albumSearchQuery),
+        ],
+      ),
+      floatingActionButton: isMultiSelect
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () => _clickPhoto(context, provider),
+              icon: const Icon(Icons.camera_alt_rounded),
+              label: const Text('Click Photo'),
             ),
+    );
+  }
 
-            // Main Content Area
+  Widget _buildPhotosTab(
+    BuildContext context,
+    GalleryProvider provider,
+    List<PhotoItem> photos,
+    bool isMultiSelect,
+  ) {
+    final grouped = provider.dateGroupedPhotos;
+    final columns = provider.columnCount;
+
+    return PinchColumnWrapper(
+      columnCount: columns,
+      onColumnCountChanged: provider.setColumnCount,
+      enabled: provider.isGridView && !isMultiSelect,
+      child: RefreshIndicator(
+        onRefresh: provider.refreshGallery,
+        child: CustomScrollView(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(
+            parent: BouncingScrollPhysics(),
+          ),
+          slivers: [
             if (provider.isLoading && photos.isEmpty)
               const SliverFillRemaining(
                 child: Center(
                   child: CircularProgressIndicator(),
+                ),
+              )
+            else if (provider.photosError != null && photos.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: ErrorStateWidget(
+                  title: 'Unable to Load Photos',
+                  message: provider.photosError!,
+                  onRetry: provider.refreshGallery,
                 ),
               )
             else if (photos.isEmpty)
@@ -345,7 +490,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   subtitle: provider.searchQuery.isNotEmpty
                       ? 'No photos matched "${provider.searchQuery}". Try a different keyword.'
                       : 'Click a photo with your camera to view it in your gallery.',
-                  primaryButtonText: provider.searchQuery.isNotEmpty ? null : 'Click Photo',
+                  primaryButtonText:
+                      provider.searchQuery.isNotEmpty ? null : 'Click Photo',
                   primaryButtonIcon: Icons.camera_alt_rounded,
                   onPrimaryAction: provider.searchQuery.isNotEmpty
                       ? null
@@ -353,39 +499,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               )
             else ...[
-              // Date Group Sections with Sticky/Section Headers
               for (final entry in grouped.entries) ...[
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
-                    child: Row(
-                      children: [
-                        Text(
-                          entry.key,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                            color: colorScheme.onSurface,
-                            letterSpacing: 0.2,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            '${entry.value.length}',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                SliverDateSectionHeader(
+                  title: entry.key,
+                  count: entry.value.length,
                 ),
                 if (provider.isGridView)
                   SliverPadding(
@@ -397,9 +514,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       itemBuilder: (context, index) {
                         final photo = entry.value[index];
                         final globalIndex = photos.indexOf(photo);
-                        final isSelected = provider.selectedIds.contains(photo.id);
+                        final isSelected =
+                            provider.selectedIds.contains(photo.id);
 
                         return PhotoTile(
+                          key: ValueKey(photo.id),
                           photo: photo,
                           index: globalIndex,
                           isGridView: true,
@@ -417,7 +536,8 @@ class _HomeScreenState extends State<HomeScreen> {
                               provider.enterMultiSelect(photo.id);
                             }
                           },
-                          onToggleFavorite: () => provider.toggleFavorite(photo.id),
+                          onToggleFavorite: () =>
+                              provider.toggleFavorite(photo.id),
                         );
                       },
                       childCount: entry.value.length,
@@ -431,9 +551,11 @@ class _HomeScreenState extends State<HomeScreen> {
                         (context, index) {
                           final photo = entry.value[index];
                           final globalIndex = photos.indexOf(photo);
-                          final isSelected = provider.selectedIds.contains(photo.id);
+                          final isSelected =
+                              provider.selectedIds.contains(photo.id);
 
                           return PhotoTile(
+                            key: ValueKey(photo.id),
                             photo: photo,
                             index: globalIndex,
                             isGridView: false,
@@ -451,7 +573,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                 provider.enterMultiSelect(photo.id);
                               }
                             },
-                            onToggleFavorite: () => provider.toggleFavorite(photo.id),
+                            onToggleFavorite: () =>
+                                provider.toggleFavorite(photo.id),
                           );
                         },
                         childCount: entry.value.length,
@@ -459,8 +582,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
               ],
-
-              // Lazy Loading indicator at the bottom when fetching next page
               if (provider.isLoadingMore)
                 const SliverToBoxAdapter(
                   child: Padding(
@@ -474,8 +595,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                 ),
-
-              // Bottom padding for Extended FAB
               const SliverToBoxAdapter(
                 child: SizedBox(height: 80),
               ),
@@ -483,14 +602,6 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
       ),
-      // Extended Floating Action Button: Directly clicks photo via camera
-      floatingActionButton: isMultiSelect
-          ? null
-          : FloatingActionButton.extended(
-              onPressed: () => _clickPhoto(context, provider),
-              icon: const Icon(Icons.camera_alt_rounded),
-              label: const Text('Click Photo'),
-            ),
     );
   }
 }

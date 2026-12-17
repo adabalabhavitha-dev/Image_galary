@@ -152,9 +152,9 @@ class PhotoDetailsSheet extends StatelessWidget {
             ),
             _buildInfoRow(
               context,
-              icon: Icons.category_outlined,
-              title: 'Source',
-              value: 'Device MediaStore',
+              icon: Icons.photo_album_outlined,
+              title: 'Album',
+              value: photo.albumName,
             ),
             _buildInfoRow(
               context,

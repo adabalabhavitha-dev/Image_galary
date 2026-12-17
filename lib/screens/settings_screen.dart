@@ -3,44 +3,25 @@ import 'package:provider/provider.dart';
 import '../providers/gallery_provider.dart';
 import '../utils/constants.dart';
 
-/// Settings screen for theme customization, storage info,
-/// sample data management, and gesture guide.
+/// Settings screen for theme customization, grid column density,
+/// media library refresh & stats, and gesture guide.
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
-
-
-  /// Confirmation dialog before clearing all photos
-  Future<void> _confirmClearAll(BuildContext context, GalleryProvider provider) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('Clear All Photos?'),
-        content: const Text(
-          'This will remove all photos currently displayed in your gallery. Are you sure you want to proceed?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogCtx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
-            onPressed: () => Navigator.pop(dialogCtx, true),
-            child: const Text('Clear All'),
-          ),
-        ],
+  Future<void> _refreshLibrary(
+    BuildContext context,
+    GalleryProvider provider,
+  ) async {
+    await provider.refreshGallery();
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('Media library refreshed'),
+        duration: Duration(seconds: 2),
       ),
     );
-
-    if (confirmed == true && context.mounted) {
-      await provider.clearAllPhotos();
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('All photos cleared')),
-        );
-      }
-    }
   }
 
   @override
@@ -105,6 +86,36 @@ class SettingsScreen extends StatelessWidget {
                       provider.setThemeMode(newSelection.first);
                     },
                   ),
+                  const Divider(height: 28),
+                  Text(
+                    'Default Column Count',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Set how many photo columns appear in grid view (or pinch to resize)',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<int>(
+                      segments: const [
+                        ButtonSegment(value: 2, label: Text('2')),
+                        ButtonSegment(value: 3, label: Text('3')),
+                        ButtonSegment(value: 4, label: Text('4')),
+                        ButtonSegment(value: 5, label: Text('5')),
+                      ],
+                      selected: {provider.columnCount},
+                      onSelectionChanged: (Set<int> newSelection) {
+                        provider.setColumnCount(newSelection.first);
+                      },
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -113,7 +124,11 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 20),
 
           // Section: Storage & Stats
-          _buildSectionHeader(context, 'Gallery Storage & Stats', Icons.pie_chart_outline_rounded),
+          _buildSectionHeader(
+            context,
+            'Gallery Storage & Stats',
+            Icons.pie_chart_outline_rounded,
+          ),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16.0),
@@ -129,7 +144,11 @@ class SettingsScreen extends StatelessWidget {
                         icon: Icons.photo_library_rounded,
                         color: theme.colorScheme.primary,
                       ),
-                      Container(height: 36, width: 1, color: Colors.grey.withValues(alpha: 0.3)),
+                      Container(
+                        height: 36,
+                        width: 1,
+                        color: Colors.grey.withValues(alpha: 0.3),
+                      ),
                       _buildStatColumn(
                         context,
                         title: 'Favorites',
@@ -137,7 +156,11 @@ class SettingsScreen extends StatelessWidget {
                         icon: Icons.favorite_rounded,
                         color: AppConstants.favoriteColor,
                       ),
-                      Container(height: 36, width: 1, color: Colors.grey.withValues(alpha: 0.3)),
+                      Container(
+                        height: 36,
+                        width: 1,
+                        color: Colors.grey.withValues(alpha: 0.3),
+                      ),
                       _buildStatColumn(
                         context,
                         title: 'Albums',
@@ -151,11 +174,16 @@ class SettingsScreen extends StatelessWidget {
                   const Divider(),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.delete_sweep_rounded, color: Colors.redAccent),
-                    title: const Text('Clear All Photos', style: TextStyle(color: Colors.redAccent)),
-                    subtitle: const Text('Remove all photos from your gallery'),
+                    leading: Icon(
+                      Icons.refresh_rounded,
+                      color: theme.colorScheme.primary,
+                    ),
+                    title: const Text('Refresh Media Library'),
+                    subtitle: const Text(
+                      'Rescan device folders and reload album counts',
+                    ),
                     trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => _confirmClearAll(context, provider),
+                    onTap: () => _refreshLibrary(context, provider),
                   ),
                 ],
               ),
@@ -165,7 +193,11 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 20),
 
           // Section: Gestures & Learning Tips
-          _buildSectionHeader(context, 'Gestures & Shortcuts Guide', Icons.touch_app_rounded),
+          _buildSectionHeader(
+            context,
+            'Gestures & Shortcuts Guide',
+            Icons.touch_app_rounded,
+          ),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16.0),
@@ -174,29 +206,41 @@ class SettingsScreen extends StatelessWidget {
                   _buildTipRow(
                     context,
                     icon: Icons.pinch_rounded,
+                    title: 'Pinch Grid to Resize Columns',
+                    desc:
+                        'Use a 2-finger pinch on any photo grid to switch between 2 and 5 columns.',
+                  ),
+                  const Divider(height: 20),
+                  _buildTipRow(
+                    context,
+                    icon: Icons.zoom_in_rounded,
                     title: 'Pinch & Double Tap',
-                    desc: 'Zoom in and out smoothly inside the full-screen photo viewer.',
+                    desc:
+                        'Zoom in and out smoothly inside the full-screen photo viewer.',
                   ),
                   const Divider(height: 20),
                   _buildTipRow(
                     context,
                     icon: Icons.swipe_down_rounded,
                     title: 'Swipe Down to Dismiss',
-                    desc: 'Quickly close the full-screen viewer by dragging downwards.',
+                    desc:
+                        'Quickly close the full-screen viewer by dragging downwards.',
                   ),
                   const Divider(height: 20),
                   _buildTipRow(
                     context,
                     icon: Icons.touch_app_rounded,
                     title: 'Tap to Toggle Controls',
-                    desc: 'Tap once anywhere on the image in full screen to hide or show toolbars.',
+                    desc:
+                        'Tap once anywhere on the image in full screen to hide or show toolbars.',
                   ),
                   const Divider(height: 20),
                   _buildTipRow(
                     context,
                     icon: Icons.check_box_outlined,
                     title: 'Long-press to Multi-select',
-                    desc: 'Long press any photo on the grid to batch favorite, share, or delete.',
+                    desc:
+                        'Long press any photo on the grid to batch favorite, share, or delete.',
                   ),
                 ],
               ),
@@ -206,7 +250,11 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 20),
 
           // Section: About
-          _buildSectionHeader(context, 'About Application', Icons.info_outline_rounded),
+          _buildSectionHeader(
+            context,
+            'About Application',
+            Icons.info_outline_rounded,
+          ),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16.0),
@@ -239,7 +287,8 @@ class SettingsScreen extends StatelessWidget {
                           Text(
                             'Version ${AppConstants.appVersion} • Material 3 & Flutter',
                             style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                              color: theme.colorScheme.onSurface
+                                  .withValues(alpha: 0.6),
                             ),
                           ),
                         ],
@@ -248,7 +297,7 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    'Built with modern Flutter architecture including Provider state management, persistent storage, Hero transitions, and Masonry staggered grid.',
+                    'Built with modern Flutter architecture including Provider state management, MediaStore/PhotoKit integration, Hero transitions, and Masonry staggered grid.',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
                       height: 1.4,

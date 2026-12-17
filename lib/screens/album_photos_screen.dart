@@ -5,15 +5,19 @@ import 'package:provider/provider.dart';
 import '../models/photo_item.dart';
 import '../providers/gallery_provider.dart';
 import '../utils/constants.dart';
+import '../widgets/date_section_header.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/error_state.dart';
 import '../widgets/photo_tile.dart';
+import '../widgets/pinch_column_wrapper.dart';
 import 'full_screen_viewer.dart';
 
 /// Screen displaying photos inside a specific device album
 /// (e.g. Camera, Screenshots, WhatsApp Images, Downloads).
 ///
-/// Features date section headers above grids, lazy loading pagination,
-/// grid/list view toggles, search filter, and full-screen viewer integration.
+/// Features date section headers above grids, reliable AssetPathEntity paging,
+/// explicit loading/empty/error states, grid/list view toggles, search & sort,
+/// batch multi-select actions (including Delete), and FullScreenViewer integration.
 class AlbumPhotosScreen extends StatefulWidget {
   final AssetPathEntity album;
   final String? albumName;
@@ -40,6 +44,7 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
   bool _hasMore = true;
   int _currentPage = 0;
   int _totalCount = 0;
+  String? _errorMessage;
   static const int _pageSize = 60;
 
   bool _isSearchExpanded = false;
@@ -67,7 +72,10 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
     if (_scrollController.hasClients) {
       final maxScroll = _scrollController.position.maxScrollExtent;
       final currentScroll = _scrollController.position.pixels;
-      if (maxScroll - currentScroll <= 400 && !_isLoadingMore && _hasMore) {
+      if (maxScroll - currentScroll <= 400 &&
+          !_isLoadingMore &&
+          _hasMore &&
+          !_isLoading) {
         _loadNextAlbumPage();
       }
     }
@@ -76,38 +84,35 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
   Future<void> _loadInitialAlbumData() async {
     setState(() {
       _isLoading = true;
+      _errorMessage = null;
       _currentPage = 0;
       _hasMore = true;
     });
 
     try {
+      final provider = Provider.of<GalleryProvider>(context, listen: false);
       final total = await widget.album.assetCountAsync;
-      final assets = await widget.album.getAssetListPaged(
+      final items = await provider.loadAlbumPhotosPage(
+        widget.album,
         page: 0,
         size: _pageSize,
       );
 
       if (!mounted) return;
 
-      final provider = Provider.of<GalleryProvider>(context, listen: false);
-      final items = assets.map((asset) => PhotoItem(
-        asset: asset,
-        isFavorite: provider.favoriteIds.contains(asset.id),
-      )).toList();
-
       setState(() {
         _photos = items;
         _totalCount = total;
         _isLoading = false;
-        if (assets.length < _pageSize) {
-          _hasMore = false;
-        }
+        _currentPage = 1;
+        _hasMore = items.length == _pageSize;
       });
     } catch (e) {
       debugPrint('Error loading album photos: $e');
       if (mounted) {
         setState(() {
           _isLoading = false;
+          _errorMessage = 'Could not load photos from this album. Please try again.';
         });
       }
     }
@@ -121,27 +126,24 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
     });
 
     try {
-      final nextPage = _currentPage + 1;
-      final assets = await widget.album.getAssetListPaged(
-        page: nextPage,
+      final provider = Provider.of<GalleryProvider>(context, listen: false);
+      final newItems = await provider.loadAlbumPhotosPage(
+        widget.album,
+        page: _currentPage,
         size: _pageSize,
       );
 
       if (!mounted) return;
 
-      final provider = Provider.of<GalleryProvider>(context, listen: false);
-      final newItems = assets.map((asset) => PhotoItem(
-        asset: asset,
-        isFavorite: provider.favoriteIds.contains(asset.id),
-      )).toList();
+      final existingIds = _photos.map((p) => p.id).toSet();
+      final uniqueNewItems =
+          newItems.where((item) => !existingIds.contains(item.id)).toList();
 
       setState(() {
-        _photos.addAll(newItems);
-        _currentPage = nextPage;
+        _photos.addAll(uniqueNewItems);
+        _currentPage++;
         _isLoadingMore = false;
-        if (assets.length < _pageSize) {
-          _hasMore = false;
-        }
+        _hasMore = newItems.length == _pageSize;
       });
     } catch (e) {
       debugPrint('Error loading next album page: $e');
@@ -149,15 +151,25 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
         setState(() {
           _isLoadingMore = false;
         });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Failed to load more photos.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
       }
     }
   }
 
-  List<PhotoItem> _getFilteredAndSortedPhotos() {
-    var result = List<PhotoItem>.from(_photos);
+  List<PhotoItem> _getFilteredAndSortedPhotos(Set<String> favoriteIds) {
+    var result = _photos
+        .map((p) => p.copyWith(isFavorite: favoriteIds.contains(p.id)))
+        .toList();
 
     if (_searchQuery.isNotEmpty) {
-      result = result.where((p) => p.name.toLowerCase().contains(_searchQuery)).toList();
+      result = result
+          .where((p) => p.name.toLowerCase().contains(_searchQuery))
+          .toList();
     }
 
     switch (_currentSort) {
@@ -168,26 +180,28 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
         result.sort((a, b) => a.createDateTime.compareTo(b.createDateTime));
         break;
       case SortOption.nameAsc:
-        result.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+        result
+            .sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
         break;
       case SortOption.nameDesc:
-        result.sort((a, b) => b.name.toLowerCase().compareTo(a.name.toLowerCase()));
+        result
+            .sort((a, b) => b.name.toLowerCase().compareTo(a.name.toLowerCase()));
         break;
       case SortOption.sizeDesc:
-        result.sort((a, b) => (b.width * b.height).compareTo(a.width * a.height));
+        result.sort((a, b) => b.sortableSize.compareTo(a.sortableSize));
         break;
     }
 
     return result;
   }
 
-  int _getColumnCount(double screenWidth) {
-    if (screenWidth >= 900) return 4;
-    if (screenWidth >= 600) return 3;
-    return 2;
-  }
-
-  void _openViewer(BuildContext context, List<PhotoItem> photos, int index) {
+  void _openViewer(
+    BuildContext context,
+    List<PhotoItem> photos,
+    int index, {
+    bool autoStartSlideshow = false,
+  }) {
+    if (photos.isEmpty) return;
     Navigator.of(context).push(
       PageRouteBuilder(
         opaque: false,
@@ -199,11 +213,74 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
             child: FullScreenViewer(
               initialPhotos: photos,
               initialIndex: index,
+              autoStartSlideshow: autoStartSlideshow,
+              onPhotoDeleted: (deletedId) {
+                if (!mounted) return;
+                setState(() {
+                  _photos.removeWhere((p) => p.id == deletedId);
+                  if (_totalCount > 0) {
+                    _totalCount--;
+                  }
+                });
+              },
             ),
           );
         },
       ),
     );
+  }
+
+  Future<void> _confirmDeleteSelected(GalleryProvider provider) async {
+    final count = provider.selectedCount;
+    if (count == 0) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('Delete Selected Photos?'),
+        content: Text(
+          'Are you sure you want to permanently delete $count selected photo${count > 1 ? 's' : ''} from your device?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(dialogCtx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      final selectedBefore = Set<String>.from(provider.selectedIds);
+      final deletedCount = await provider.deleteSelected();
+      if (!mounted) return;
+
+      final deletedIds = selectedBefore.difference(provider.selectedIds);
+      if (deletedIds.isNotEmpty) {
+        setState(() {
+          _photos.removeWhere((p) => deletedIds.contains(p.id));
+          _totalCount = (_totalCount - deletedIds.length).clamp(0, _totalCount);
+        });
+      }
+
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.clearSnackBars();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            deletedCount > 0
+                ? 'Deleted $deletedCount photo${deletedCount == 1 ? '' : 's'}'
+                : 'No photos were deleted.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   @override
@@ -212,9 +289,8 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
     final colorScheme = theme.colorScheme;
     final provider = Provider.of<GalleryProvider>(context);
     final isMultiSelect = provider.isMultiSelectMode;
-    final displayPhotos = _getFilteredAndSortedPhotos();
-    final screenWidth = MediaQuery.of(context).size.width;
-    final columns = _getColumnCount(screenWidth);
+    final displayPhotos = _getFilteredAndSortedPhotos(provider.favoriteIds);
+    final columns = provider.columnCount;
     final displayName = widget.albumName ?? widget.album.name;
 
     // Group photos by dateHeader
@@ -225,17 +301,24 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
     }
 
     return Scaffold(
-      body: RefreshIndicator(
-        onRefresh: _loadInitialAlbumData,
-        child: CustomScrollView(
+      body: PinchColumnWrapper(
+        columnCount: columns,
+        onColumnCountChanged: provider.setColumnCount,
+        enabled: _isGridView && !isMultiSelect,
+        child: RefreshIndicator(
+          onRefresh: _loadInitialAlbumData,
+          child: CustomScrollView(
           controller: _scrollController,
-          physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+          physics: const AlwaysScrollableScrollPhysics(
+            parent: BouncingScrollPhysics(),
+          ),
           slivers: [
             // SliverAppBar
             SliverAppBar(
               pinned: true,
               floating: true,
-              expandedHeight: isMultiSelect ? 80.0 : (_isSearchExpanded ? 130.0 : 90.0),
+              expandedHeight:
+                  isMultiSelect ? 80.0 : (_isSearchExpanded ? 130.0 : 90.0),
               backgroundColor: theme.scaffoldBackgroundColor,
               surfaceTintColor: Colors.transparent,
               leading: isMultiSelect
@@ -252,7 +335,8 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
               title: isMultiSelect
                   ? Text(
                       '${provider.selectedCount} Selected',
-                      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                      style: theme.textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.bold),
                     )
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -264,7 +348,7 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                           ),
                         ),
                         Text(
-                          '$_totalCount photos',
+                          '$_totalCount photo${_totalCount == 1 ? '' : 's'}',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: colorScheme.onSurface.withValues(alpha: 0.6),
                           ),
@@ -276,13 +360,8 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                       IconButton(
                         icon: const Icon(Icons.select_all_rounded),
                         tooltip: 'Select All',
-                        onPressed: () {
-                          for (final p in displayPhotos) {
-                            if (!provider.selectedIds.contains(p.id)) {
-                              provider.toggleSelect(p.id);
-                            }
-                          }
-                        },
+                        onPressed: () =>
+                            provider.selectAll(photos: displayPhotos),
                       ),
                       IconButton(
                         icon: const Icon(Icons.favorite_outline_rounded),
@@ -292,13 +371,33 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                       IconButton(
                         icon: const Icon(Icons.share_rounded),
                         tooltip: 'Share Selected',
-                        onPressed: provider.shareSelected,
+                        onPressed: () {
+                          final selected = displayPhotos
+                              .where(
+                                  (p) => provider.selectedIds.contains(p.id))
+                              .toList();
+                          provider.shareSelected(photos: selected);
+                        },
+                      ),
+                      IconButton(
+                        icon: const Icon(
+                          Icons.delete_outline_rounded,
+                          color: Colors.redAccent,
+                        ),
+                        tooltip: 'Delete Selected',
+                        onPressed: () => _confirmDeleteSelected(provider),
                       ),
                     ]
                   : [
                       IconButton(
-                        icon: Icon(_isSearchExpanded ? Icons.search_off_rounded : Icons.search_rounded),
-                        tooltip: _isSearchExpanded ? 'Close Search' : 'Search Photos',
+                        icon: Icon(
+                          _isSearchExpanded
+                              ? Icons.search_off_rounded
+                              : Icons.search_rounded,
+                        ),
+                        tooltip: _isSearchExpanded
+                            ? 'Close Search'
+                            : 'Search Photos',
                         onPressed: () {
                           setState(() {
                             _isSearchExpanded = !_isSearchExpanded;
@@ -309,9 +408,25 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                           });
                         },
                       ),
+                      if (displayPhotos.isNotEmpty)
+                        IconButton(
+                          icon: const Icon(Icons.slideshow_rounded),
+                          tooltip: 'Start Slideshow',
+                          onPressed: () => _openViewer(
+                            context,
+                            displayPhotos,
+                            0,
+                            autoStartSlideshow: true,
+                          ),
+                        ),
                       IconButton(
-                        icon: Icon(_isGridView ? Icons.view_list_rounded : Icons.grid_view_rounded),
-                        tooltip: _isGridView ? 'Switch to List' : 'Switch to Grid',
+                        icon: Icon(
+                          _isGridView
+                              ? Icons.view_list_rounded
+                              : Icons.grid_view_rounded,
+                        ),
+                        tooltip:
+                            _isGridView ? 'Switch to List' : 'Switch to Grid',
                         onPressed: () {
                           setState(() {
                             _isGridView = !_isGridView;
@@ -335,14 +450,18 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                                 Icon(
                                   sort.icon,
                                   size: 18,
-                                  color: isSelected ? colorScheme.primary : null,
+                                  color:
+                                      isSelected ? colorScheme.primary : null,
                                 ),
                                 const SizedBox(width: 12),
                                 Text(
                                   sort.label,
                                   style: TextStyle(
-                                    fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                                    color: isSelected ? colorScheme.primary : null,
+                                    fontWeight: isSelected
+                                        ? FontWeight.bold
+                                        : FontWeight.normal,
+                                    color:
+                                        isSelected ? colorScheme.primary : null,
                                   ),
                                 ),
                               ],
@@ -366,10 +485,12 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                           },
                           decoration: InputDecoration(
                             hintText: 'Search photos in $displayName...',
-                            prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                            prefixIcon:
+                                const Icon(Icons.search_rounded, size: 20),
                             suffixIcon: _searchController.text.isNotEmpty
                                 ? IconButton(
-                                    icon: const Icon(Icons.clear_rounded, size: 18),
+                                    icon:
+                                        const Icon(Icons.clear_rounded, size: 18),
                                     onPressed: () {
                                       _searchController.clear();
                                       setState(() {
@@ -379,8 +500,12 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                                   )
                                 : null,
                             filled: true,
-                            fillColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                            fillColor: colorScheme.surfaceContainerHighest
+                                .withValues(alpha: 0.5),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
+                            ),
                             border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(16),
                               borderSide: BorderSide.none,
@@ -399,12 +524,27 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                   child: CircularProgressIndicator(),
                 ),
               )
+            // Error state with Retry button
+            else if (_errorMessage != null && displayPhotos.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: ErrorStateWidget(
+                  title: 'Unable to Load Album',
+                  message: _errorMessage!,
+                  onRetry: _loadInitialAlbumData,
+                ),
+              )
+            // Empty state
             else if (displayPhotos.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: EmptyStateWidget(
-                  icon: _searchQuery.isNotEmpty ? Icons.search_off_rounded : Icons.photo_outlined,
-                  title: _searchQuery.isNotEmpty ? 'No matching photos' : 'Album is empty',
+                  icon: _searchQuery.isNotEmpty
+                      ? Icons.search_off_rounded
+                      : Icons.photo_outlined,
+                  title: _searchQuery.isNotEmpty
+                      ? 'No matching photos'
+                      : 'Album is empty',
                   subtitle: _searchQuery.isNotEmpty
                       ? 'No photos matched "$_searchQuery".'
                       : 'This album does not contain any photos.',
@@ -413,37 +553,9 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
             else ...[
               // Date group sections with sticky/section headers
               for (final entry in grouped.entries) ...[
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
-                    child: Row(
-                      children: [
-                        Text(
-                          entry.key,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                            color: colorScheme.onSurface,
-                            letterSpacing: 0.2,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            '${entry.value.length}',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                SliverDateSectionHeader(
+                  title: entry.key,
+                  count: entry.value.length,
                 ),
                 if (_isGridView)
                   SliverPadding(
@@ -455,9 +567,11 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                       itemBuilder: (context, idx) {
                         final photo = entry.value[idx];
                         final globalIndex = displayPhotos.indexOf(photo);
-                        final isSelected = provider.selectedIds.contains(photo.id);
+                        final isSelected =
+                            provider.selectedIds.contains(photo.id);
 
                         return PhotoTile(
+                          key: ValueKey(photo.id),
                           photo: photo,
                           index: globalIndex,
                           isGridView: true,
@@ -475,7 +589,10 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                               provider.enterMultiSelect(photo.id);
                             }
                           },
-                          onToggleFavorite: () => provider.toggleFavorite(photo.id),
+                          onToggleFavorite: () => provider.toggleFavorite(
+                            photo.id,
+                            asset: photo.asset,
+                          ),
                         );
                       },
                       childCount: entry.value.length,
@@ -489,9 +606,11 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                         (context, idx) {
                           final photo = entry.value[idx];
                           final globalIndex = displayPhotos.indexOf(photo);
-                          final isSelected = provider.selectedIds.contains(photo.id);
+                          final isSelected =
+                              provider.selectedIds.contains(photo.id);
 
                           return PhotoTile(
+                            key: ValueKey(photo.id),
                             photo: photo,
                             index: globalIndex,
                             isGridView: false,
@@ -501,7 +620,11 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                               if (isMultiSelect) {
                                 provider.toggleSelect(photo.id);
                               } else {
-                                _openViewer(context, displayPhotos, globalIndex);
+                                _openViewer(
+                                  context,
+                                  displayPhotos,
+                                  globalIndex,
+                                );
                               }
                             },
                             onLongPress: () {
@@ -509,7 +632,10 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
                                 provider.enterMultiSelect(photo.id);
                               }
                             },
-                            onToggleFavorite: () => provider.toggleFavorite(photo.id),
+                            onToggleFavorite: () => provider.toggleFavorite(
+                              photo.id,
+                              asset: photo.asset,
+                            ),
                           );
                         },
                         childCount: entry.value.length,
@@ -538,6 +664,7 @@ class _AlbumPhotosScreenState extends State<AlbumPhotosScreen> {
               ),
             ],
           ],
+        ),
         ),
       ),
     );

@@ -11,6 +11,14 @@ class AppConstants {
   static const String prefsFavoritesKey = 'gallery_favorite_ids_v1';
   static const String prefsThemeModeKey = 'gallery_theme_mode_key';
   static const String prefsIsGridKey = 'gallery_is_grid_view_key';
+  static const String prefsPermissionGrantedKey = 'gallery_permission_granted_v1';
+  static const String prefsHasAskedPermissionKey = 'gallery_has_asked_permission_v1';
+  static const String prefsColumnCountKey = 'gallery_column_count_v1';
+
+  // Grid column limits
+  static const int minColumns = 2;
+  static const int maxColumns = 5;
+  static const int defaultColumns = 3;
 
   // UI layout constants
   static const double cardRadius = 16.0;

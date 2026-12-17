@@ -33,22 +33,17 @@ class PhotoTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Stagger animation delay slightly by index so tiles cascade gracefully
-    final animDelay = (index % 12 * 35).ms;
+    // Keep per-tile animation short and capped so 1000+ item grids scroll smoothly.
+    final animDelay = ((index % 6) * 20).ms;
 
     final child = isGridView
         ? _buildGridCard(context)
         : _buildListCard(context);
 
-    return child
-        .animate()
-        .fade(duration: 350.ms, delay: animDelay, curve: Curves.easeOut)
-        .scale(
-          begin: const Offset(0.92, 0.92),
-          end: const Offset(1.0, 1.0),
-          duration: 350.ms,
+    return child.animate().fadeIn(
+          duration: 200.ms,
           delay: animDelay,
-          curve: Curves.easeOutCubic,
+          curve: Curves.easeOut,
         );
   }
 

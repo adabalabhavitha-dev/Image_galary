@@ -12,19 +12,25 @@ class PhotoItem {
   /// Whether this photo is marked as a user favorite.
   final bool isFavorite;
 
+  /// Cached file size in bytes (populated lazily when [fileSize] is resolved).
+  int? cachedFileSize;
+
   PhotoItem({
     required this.asset,
     this.isFavorite = false,
+    this.cachedFileSize,
   });
 
   /// Factory constructor to create a PhotoItem wrapping an [AssetEntity].
   factory PhotoItem.fromAsset(
     AssetEntity asset, {
     bool isFavorite = false,
+    int? cachedFileSize,
   }) {
     return PhotoItem(
       asset: asset,
       isFavorite: isFavorite,
+      cachedFileSize: cachedFileSize,
     );
   }
 
@@ -42,6 +48,23 @@ class PhotoItem {
     return 'IMG_${asset.id}';
   }
 
+  /// Album / folder name derived from [asset.relativePath], defaulting to `'Device Storage'`.
+  String get albumName {
+    final relativePath = asset.relativePath;
+    if (relativePath == null || relativePath.trim().isEmpty) {
+      return 'Device Storage';
+    }
+    final segments = relativePath
+        .split(RegExp(r'[/\\]'))
+        .map((segment) => segment.trim())
+        .where((segment) => segment.isNotEmpty)
+        .toList();
+    if (segments.isEmpty) {
+      return 'Device Storage';
+    }
+    return segments.last;
+  }
+
   /// Creation date and time of the photo asset.
   DateTime get createDateTime => asset.createDateTime;
 
@@ -54,25 +77,30 @@ class PhotoItem {
   /// Image pixel height.
   int get height => asset.height;
 
+  /// Best-known size metric for sorting: cached byte size if available,
+  /// otherwise pixel area (`width * height`) to avoid blocking the UI thread.
+  int get sortableSize => cachedFileSize ?? (width * height);
+
   /// Formatted date string (e.g. "Oct 19, 2026").
   String get formattedDate => DateFormat.yMMMd().format(createDateTime);
 
   /// Formatted time string (e.g. "7:30 PM").
   String get formattedTime => DateFormat.jm().format(createDateTime);
 
-  /// Date header string for grouping (e.g. "Today", "Yesterday", or "12 Oct 2026").
+  /// Date header string for grouping (e.g. "Today", "Yesterday", or "December 2026").
   String get dateHeader {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final yesterday = today.subtract(const Duration(days: 1));
-    final date = DateTime(createDateTime.year, createDateTime.month, createDateTime.day);
+    final date =
+        DateTime(createDateTime.year, createDateTime.month, createDateTime.day);
 
     if (date == today) {
       return 'Today';
     } else if (date == yesterday) {
       return 'Yesterday';
     } else {
-      return DateFormat('d MMM yyyy').format(createDateTime);
+      return DateFormat('MMMM yyyy').format(createDateTime);
     }
   }
 
@@ -121,13 +149,20 @@ class PhotoItem {
     return f?.path;
   }
 
-  /// Asynchronous helper to retrieve the file size in bytes.
+  /// Asynchronous helper to retrieve the file size in bytes, caching the result.
   Future<int> get fileSize async {
+    if (cachedFileSize != null) {
+      return cachedFileSize!;
+    }
     try {
-      return await asset.fileSize;
+      final size = await asset.fileSize;
+      cachedFileSize = size;
+      return size;
     } catch (_) {
       final f = await asset.file;
-      return (await f?.length()) ?? 0;
+      final size = (await f?.length()) ?? 0;
+      cachedFileSize = size;
+      return size;
     }
   }
 
@@ -152,10 +187,12 @@ class PhotoItem {
   PhotoItem copyWith({
     AssetEntity? asset,
     bool? isFavorite,
+    int? cachedFileSize,
   }) {
     return PhotoItem(
       asset: asset ?? this.asset,
       isFavorite: isFavorite ?? this.isFavorite,
+      cachedFileSize: cachedFileSize ?? this.cachedFileSize,
     );
   }
 

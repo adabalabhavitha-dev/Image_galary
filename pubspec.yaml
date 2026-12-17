@@ -1,5 +1,5 @@
 name: image_gallery_app
-description: "A new Flutter project."
+description: "A Material 3 Flutter photo gallery app with device MediaStore/PhotoKit browsing, albums, favorites, pinch-to-resize grids, and full-screen viewer."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -37,13 +37,11 @@ dependencies:
   provider: ^6.1.5+1
   image_picker: ^1.2.4
   photo_view: ^0.15.0
-  path_provider: ^2.1.6
   shared_preferences: ^2.5.6
   share_plus: ^13.3.1
-  cached_network_image: ^4.0.3
   flutter_staggered_grid_view: ^0.7.0
   flutter_animate: ^4.5.2
-  permission_handler: 11.3.1
+  permission_handler: ^11.3.1
   google_fonts: ^8.2.1
   intl: ^0.20.2
   path: ^1.9.1
@@ -60,6 +58,27 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.3
+  flutter_native_splash: ^2.4.4
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon/app_icon.png"
+  adaptive_icon_background: "#6750A4"
+  adaptive_icon_foreground: "assets/icon/app_icon.png"
+  remove_alpha_ios: true
+
+flutter_native_splash:
+  color: "#F9F9FC"
+  color_dark: "#131118"
+  image: "assets/splash/splash_logo.png"
+  image_dark: "assets/splash/splash_logo.png"
+  android_12:
+    color: "#F9F9FC"
+    color_dark: "#131118"
+    image: "assets/splash/splash_logo.png"
+    image_dark: "assets/splash/splash_logo.png"
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -71,6 +90,10 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  assets:
+    - assets/icon/app_icon.png
+    - assets/splash/splash_logo.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:

@@ -1,14 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
-import 'package:photo_manager/photo_manager.dart';
 import 'package:provider/provider.dart';
 import '../providers/gallery_provider.dart';
 
 /// A friendly, Material 3 styled permission screen displayed when
 /// photo/media storage permission has not been granted.
 ///
-/// Clearly explains why access is needed and provides actions to grant
-/// permission directly or navigate to system settings.
+/// Clearly explains why access is needed and adapts its actions when
+/// permission has been permanently denied so the user is guided to Settings.
 class PermissionScreen extends StatelessWidget {
   const PermissionScreen({super.key});
 
@@ -18,12 +17,14 @@ class PermissionScreen extends StatelessWidget {
     if (!provider.hasPermission && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text(
-            'Permission was not granted. You can enable it in Settings.',
+          content: Text(
+            provider.isPermanentlyDenied
+                ? 'Permission permanently denied. Please enable it in Settings.'
+                : 'Permission was not granted. You can enable it in Settings.',
           ),
           action: SnackBarAction(
             label: 'SETTINGS',
-            onPressed: () => PhotoManager.openSetting(),
+            onPressed: () => provider.openSettings(),
           ),
           behavior: SnackBarBehavior.floating,
         ),
@@ -35,6 +36,8 @@ class PermissionScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final provider = Provider.of<GalleryProvider>(context);
+    final isPermanentlyDenied = provider.isPermanentlyDenied;
 
     return Scaffold(
       body: SafeArea(
@@ -58,7 +61,9 @@ class PermissionScreen extends StatelessWidget {
                       shape: BoxShape.circle,
                       gradient: LinearGradient(
                         colors: [
-                          colorScheme.primaryContainer,
+                          isPermanentlyDenied
+                              ? colorScheme.errorContainer
+                              : colorScheme.primaryContainer,
                           colorScheme.secondaryContainer,
                         ],
                         begin: Alignment.topLeft,
@@ -66,16 +71,23 @@ class PermissionScreen extends StatelessWidget {
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: colorScheme.primary.withValues(alpha: 0.2),
+                          color: (isPermanentlyDenied
+                                  ? colorScheme.error
+                                  : colorScheme.primary)
+                              .withValues(alpha: 0.2),
                           blurRadius: 24,
                           offset: const Offset(0, 10),
                         ),
                       ],
                     ),
                     child: Icon(
-                      Icons.photo_library_rounded,
+                      isPermanentlyDenied
+                          ? Icons.no_photography_rounded
+                          : Icons.photo_library_rounded,
                       size: 54,
-                      color: colorScheme.primary,
+                      color: isPermanentlyDenied
+                          ? colorScheme.error
+                          : colorScheme.primary,
                     ),
                   )
                       .animate()
@@ -89,7 +101,9 @@ class PermissionScreen extends StatelessWidget {
 
                   // Title
                   Text(
-                    'Access Your Photos',
+                    isPermanentlyDenied
+                        ? 'Permission Required in Settings'
+                        : 'Access Your Photos',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.headlineMedium?.copyWith(
                       fontWeight: FontWeight.bold,
@@ -104,8 +118,10 @@ class PermissionScreen extends StatelessWidget {
 
                   // Subtitle Explanation
                   Text(
-                    'To view, organize, and browse your device photos and albums, '
-                    'My Gallery needs permission to access your media storage.',
+                    isPermanentlyDenied
+                        ? 'Photo access was permanently denied. Open system Settings and allow Photos/Media permission to view your gallery.'
+                        : 'To view, organize, and browse your device photos and albums, '
+                            'My Gallery needs permission to access your media storage.',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: colorScheme.onSurfaceVariant,
@@ -115,6 +131,37 @@ class PermissionScreen extends StatelessWidget {
                   )
                       .animate()
                       .fadeIn(delay: 250.ms, duration: 400.ms),
+
+                  if (isPermanentlyDenied) ...[
+                    const SizedBox(height: 20),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: colorScheme.errorContainer.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: colorScheme.error.withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.info_outline_rounded,
+                            color: colorScheme.error,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              'Android/iOS blocks repeated permission popups after denial. Enable Photos access in App Settings and return here.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: colorScheme.onErrorContainer,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
 
                   const SizedBox(height: 32),
 
@@ -145,60 +192,88 @@ class PermissionScreen extends StatelessWidget {
 
                   const SizedBox(height: 40),
 
-                  // Grant Permission Primary Button
-                  SizedBox(
-                    width: double.infinity,
-                    height: 52,
-                    child: FilledButton.icon(
-                      onPressed: () => _handleGrantPermission(context),
-                      style: FilledButton.styleFrom(
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
+                  if (isPermanentlyDenied) ...[
+                    // Highlight Open Settings prominently when permanently denied
+                    SizedBox(
+                      width: double.infinity,
+                      height: 52,
+                      child: FilledButton.icon(
+                        onPressed: () => provider.openSettings(),
+                        style: FilledButton.styleFrom(
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          elevation: 2,
                         ),
-                        elevation: 2,
-                      ),
-                      icon: const Icon(Icons.check_circle_outline_rounded),
-                      label: const Text(
-                        'Grant Permission',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
+                        icon: const Icon(Icons.settings_rounded),
+                        label: const Text(
+                          'Open Settings',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
-                    ),
-                  )
-                      .animate()
-                      .fadeIn(delay: 650.ms, duration: 400.ms)
-                      .slideY(begin: 0.15, end: 0, delay: 650.ms),
+                    )
+                        .animate()
+                        .fadeIn(delay: 650.ms, duration: 400.ms)
+                        .slideY(begin: 0.15, end: 0, delay: 650.ms),
+                  ] else ...[
+                    // Grant Permission Primary Button
+                    SizedBox(
+                      width: double.infinity,
+                      height: 52,
+                      child: FilledButton.icon(
+                        onPressed: () => _handleGrantPermission(context),
+                        style: FilledButton.styleFrom(
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          elevation: 2,
+                        ),
+                        icon: const Icon(Icons.check_circle_outline_rounded),
+                        label: const Text(
+                          'Grant Permission',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    )
+                        .animate()
+                        .fadeIn(delay: 650.ms, duration: 400.ms)
+                        .slideY(begin: 0.15, end: 0, delay: 650.ms),
 
-                  const SizedBox(height: 14),
+                    const SizedBox(height: 14),
 
-                  // Open Settings Secondary Button
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: OutlinedButton.icon(
-                      onPressed: () => PhotoManager.openSetting(),
-                      style: OutlinedButton.styleFrom(
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
+                    // Open Settings Secondary Button
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: OutlinedButton.icon(
+                        onPressed: () => provider.openSettings(),
+                        style: OutlinedButton.styleFrom(
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          side: BorderSide(
+                            color: colorScheme.outline.withValues(alpha: 0.5),
+                          ),
                         ),
-                        side: BorderSide(
-                          color: colorScheme.outline.withValues(alpha: 0.5),
+                        icon: const Icon(Icons.settings_outlined),
+                        label: const Text(
+                          'Open Settings',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                       ),
-                      icon: const Icon(Icons.settings_outlined),
-                      label: const Text(
-                        'Open Settings',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  )
-                      .animate()
-                      .fadeIn(delay: 750.ms, duration: 400.ms),
+                    )
+                        .animate()
+                        .fadeIn(delay: 750.ms, duration: 400.ms),
+                  ],
 
                   const SizedBox(height: 20),
 
